@@ -1,0 +1,53 @@
+name: Import static Coconut Clouds site
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate archive and recover public artwork
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '3e7c4182e06d859f4d25a6185c8cffa47a8f2da99b40acab00fae3dd572f3bba  coconutclouds-seed.zip' | sha256sum -c -
+          work=$(mktemp -d)
+          unzip -q coconutclouds-seed.zip -d "$work"
+          python3 - "$work" <<'PY'
+          import hashlib, json, pathlib, sys, time, urllib.request, concurrent.futures
+          root=pathlib.Path(sys.argv[1])
+          manifest=json.loads((root/'media-manifest.json').read_text())
+          def retrieve(item):
+              dest=root/'site'/item['path']
+              dest.parent.mkdir(parents=True,exist_ok=True)
+              for attempt in range(3):
+                  try:
+                      request=urllib.request.Request(item['url'],headers={'User-Agent':'Mozilla/5.0 (compatible; CoconutCloudsMigration/1.0)'})
+                      with urllib.request.urlopen(request,timeout=60) as response:
+                          data=response.read()
+                      if hashlib.sha256(data).hexdigest()!=item['sha256']:
+                          raise ValueError('SHA256 mismatch')
+                      dest.write_bytes(data)
+                      return None
+                  except Exception as e:
+                      error=str(e)
+                      time.sleep(attempt+1)
+              return item['path']+' '+error
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              errors=[result for result in pool.map(retrieve,manifest) if result]
+          if errors:
+              print('Failed assets:',*errors,sep='\n')
+              sys.exit(1)
+          print('Verified public image files:',len(manifest))
+          PY
+          cp -a "$work/site/." .
+          test -f index.html
+          test -f .nojekyll
+          git rm coconutclouds-seed.zip
+          git add --all
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Import validated static Coconut Clouds website'
+          git push
